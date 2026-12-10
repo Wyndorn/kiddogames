@@ -1,0 +1,343 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Elaina</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #ffffff;
+    overflow: hidden;
+  }
+  #mosaic {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .tile {
+    position: absolute;
+  }
+  .tile.popping {
+    z-index: 1;
+    animation: tile-pop 380ms ease-out both;
+  }
+  #twinkles {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .twinkle {
+    position: absolute;
+    width: var(--size);
+    height: var(--size);
+    color: #fffbe5;
+    filter: drop-shadow(0 0 3px #ffc85c);
+    animation: twinkle 560ms ease-out both;
+    animation-delay: var(--delay);
+  }
+  .twinkle::before {
+    content: '';
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: currentColor;
+    clip-path: polygon(50% 0%, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0% 50%, 39% 39%);
+  }
+  @keyframes tile-pop {
+    0% { transform: scale(0.35); opacity: 0; }
+    55% { transform: scale(1.08); opacity: 1; }
+    78% { transform: scale(0.97); }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes twinkle {
+    0% { transform: translate(-50%, -50%) scale(0) rotate(-20deg); opacity: 0; }
+    30% { transform: translate(-50%, -50%) scale(1.15) rotate(0deg); opacity: 1; }
+    100% { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0) rotate(45deg); opacity: 0; }
+  }
+  @keyframes tile-fade {
+    from { opacity: 0.6; }
+    to { opacity: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tile.popping { animation: tile-fade 120ms ease-out both; }
+    .twinkle { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="mosaic" aria-hidden="true"></div>
+<div id="twinkles" aria-hidden="true"></div>
+<script>
+  const letters = 'abcdefghijklmnopqrstuvwxyz'.split('');
+
+  // Twelve hue families, each with bright, pastel, deep, and muted shades.
+  // Draw every shade once per shuffled deck instead of picking arbitrary RGB colors.
+  const tones = [
+    { saturation: 88, lightness: 57, offset: 0 },
+    { saturation: 72, lightness: 79, offset: 7 },
+    { saturation: 68, lightness: 34, offset: -6 },
+    { saturation: 44, lightness: 59, offset: 13 },
+  ];
+  const palette = Array.from({ length: 12 }, (_, family) => {
+    return tones.map(({ saturation, lightness, offset }, tone) => {
+      const hue = (family * 30 + offset + 360) % 360;
+      return { hue, tone, css: `hsl(${hue}, ${saturation}%, ${lightness}%)` };
+    });
+  }).flat();
+  let colorDeck = [];
+  const recentColors = [];
+
+  function shuffled(items) {
+    const result = items.slice();
+    for (let i = result.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  }
+
+  function nextColor() {
+    if (!colorDeck.length) {
+      colorDeck = shuffled(palette);
+    }
+
+    // Prefer a different hue and tone from the last two draws, while still
+    // using up the whole deck so no part of the palette gets left out.
+    let chosen = 0;
+    let lowestPenalty = Infinity;
+    colorDeck.forEach((candidate, index) => {
+      const penalty = recentColors.reduce((sum, previous) => {
+        const difference = Math.abs(candidate.hue - previous.hue);
+        const hueDistance = Math.min(difference, 360 - difference);
+        return sum + Math.max(0, 55 - hueDistance) + (candidate.tone === previous.tone ? 15 : 0);
+      }, 0);
+      if (penalty < lowestPenalty) {
+        chosen = index;
+        lowestPenalty = penalty;
+      }
+    });
+    const [color] = colorDeck.splice(chosen, 1);
+    recentColors.unshift(color);
+    if (recentColors.length > 2) recentColors.pop();
+    return color.css;
+  }
+
+  const mosaic = document.getElementById('mosaic');
+  const twinkles = document.getElementById('twinkles');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  // Half-sized grid cells allow occasional tiny squares between the normal sizes.
+  const cellSize = Math.max(24, Math.min(64, Math.floor(Math.min(window.innerWidth, window.innerHeight) / 14))) / 2;
+  const sizeChoices = [
+    [1, 1], [2, 26], [4, 32], [6, 24], [8, 12], [10, 3], [12, 1], [16, 1],
+  ].flatMap(([size, count]) => Array(count).fill(size));
+  let sizeDeck = [];
+  const tiles = [];
+  let columns, rows, occupied;
+
+  // Keep existing squares when resizing; newly exposed space can be filled next.
+  function resizeMosaic() {
+    columns = Math.max(2, Math.ceil(window.innerWidth / (cellSize * 2)) * 2);
+    rows = Math.max(2, Math.ceil(window.innerHeight / (cellSize * 2)) * 2);
+    occupied = Array.from({ length: rows }, () => Array(columns).fill(false));
+    tiles.forEach((tile) => {
+      markOccupied(tile.x, tile.y, tile.size);
+    });
+  }
+
+  function markOccupied(x, y, size) {
+    for (let row = y; row < Math.min(rows, y + size); row++) {
+      for (let col = x; col < Math.min(columns, x + size); col++) {
+        occupied[row][col] = true;
+      }
+    }
+  }
+
+  function squareFits(x, y, size) {
+    if (x + size > columns || y + size > rows) return false;
+    for (let row = y; row < y + size; row++) {
+      for (let col = x; col < x + size; col++) {
+        if (occupied[row][col]) return false;
+      }
+    }
+    return true;
+  }
+
+  function findPlacement(size) {
+    const spaces = [];
+    // Keep normal squares aligned so tiny gaps do not become common.
+    const step = size === 1 ? 1 : 2;
+    for (let y = 0; y + size <= rows && y * cellSize < window.innerHeight; y += step) {
+      for (let x = 0; x + size <= columns && x * cellSize < window.innerWidth; x += step) {
+        if (squareFits(x, y, size)) spaces.push({ x, y, size });
+      }
+    }
+    return spaces.length ? spaces[Math.floor(Math.random() * spaces.length)] : null;
+  }
+
+  function nextPlacement() {
+    // A shuffled 100-choice deck makes the new extremes occasional surprises.
+    if (!sizeDeck.length) sizeDeck = shuffled(sizeChoices);
+    const requested = sizeDeck.pop();
+    const sizes = [requested, ...[8, 6, 4, 2, 1].filter((size) => size < requested)];
+    for (const size of sizes) {
+      const placement = findPlacement(size);
+      if (placement) return placement;
+    }
+    return null;
+  }
+
+  function popSquare(tile) {
+    const { element, x, y, size } = tile;
+    element.classList.remove('popping');
+    // Restart the effect if a filled square is recolored while still animating.
+    void element.offsetWidth;
+    element.classList.add('popping');
+    if (reducedMotion.matches) return;
+
+    const width = Math.min(size * cellSize, window.innerWidth - x * cellSize);
+    const height = Math.min(size * cellSize, window.innerHeight - y * cellSize);
+    const points = [[0.17, 0.18], [0.83, 0.22], [0.5, 0.48], [0.22, 0.8], [0.82, 0.82]];
+    points.forEach(([px, py], index) => {
+      const sparkle = document.createElement('span');
+      sparkle.className = 'twinkle';
+      sparkle.style.left = `${x * cellSize + px * width}px`;
+      sparkle.style.top = `${y * cellSize + py * height}px`;
+      sparkle.style.setProperty('--size', `${Math.max(9, Math.min(18, size * cellSize * 0.13))}px`);
+      sparkle.style.setProperty('--dx', `${(px - 0.5) * 30}px`);
+      sparkle.style.setProperty('--dy', `${(py - 0.5) * 30}px`);
+      sparkle.style.setProperty('--delay', `${80 + index * 28}ms`);
+      twinkles.appendChild(sparkle);
+      window.setTimeout(() => sparkle.remove(), 850);
+    });
+  }
+
+  function colorSquare() {
+    // Color selection is independent of the pressed letter and square size.
+    const color = nextColor();
+    const placement = nextPlacement();
+
+    if (placement) {
+      const { x, y, size } = placement;
+      const element = document.createElement('div');
+      element.className = 'tile';
+      element.style.left = `${x * cellSize}px`;
+      element.style.top = `${y * cellSize}px`;
+      element.style.width = element.style.height = `${size * cellSize}px`;
+      element.style.backgroundColor = color;
+      element.addEventListener('animationend', () => element.classList.remove('popping'));
+      mosaic.appendChild(element);
+      const tile = { x, y, size, element };
+      tiles.push(tile);
+      markOccupied(x, y, size);
+      popSquare(tile);
+    } else {
+      // Once full, keep playing by recoloring an existing visible square.
+      const visible = tiles.filter((tile) => tile.x * cellSize < window.innerWidth && tile.y * cellSize < window.innerHeight);
+      const tile = visible[Math.floor(Math.random() * visible.length)];
+      tile.element.style.backgroundColor = color;
+      popSquare(tile);
+    }
+  }
+
+  window.addEventListener('resize', resizeMosaic);
+  resizeMosaic();
+
+  let ctx;
+  function audio() {
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === 'suspended') ctx.resume();
+    return ctx;
+  }
+
+  // Bell-like tone: a few sine partials with fast attack and exponential decay.
+  function bell(freq, partials, decay, when = 0) {
+    const ac = audio();
+    const t = ac.currentTime + when;
+    const master = ac.createGain();
+    master.gain.value = 0.25;
+    master.connect(ac.destination);
+    partials.forEach(([ratio, amp]) => {
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq * ratio;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(amp, t + 0.005);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + decay / ratio ** 0.3);
+      osc.connect(g).connect(master);
+      osc.start(t);
+      osc.stop(t + decay + 0.1);
+    });
+  }
+
+  function swoop(from, to, decay, when = 0) {
+    const ac = audio();
+    const t = ac.currentTime + when;
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(from, t);
+    osc.frequency.exponentialRampToValueAtTime(to, t + decay);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.16, t + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+    osc.connect(gain).connect(ac.destination);
+    osc.start(t);
+    osc.stop(t + decay + 0.05);
+  }
+
+  const sounds = [
+    () => bell(1318.5, [[1, 0.6], [2.76, 0.25], [5.4, 0.1]], 1.2),                 // high chime
+    () => { bell(1567.98, [[1, 0.5], [3, 0.15]], 0.6); bell(2093, [[1, 0.4], [3, 0.1]], 0.8, 0.08); }, // two-note twinkle
+    () => bell(1046.5, [[1, 0.5], [2.0, 0.3], [4.07, 0.15]], 1.6),                  // soft bell
+    () => [2637, 2349.3, 1975.5].forEach((f, i) => bell(f, [[1, 0.35], [2.76, 0.1]], 0.5, i * 0.06)), // sparkle
+    () => bell(1760, [[1, 0.5], [3.5, 0.2], [6.2, 0.08]], 0.9),                     // glassy ping
+    () => [1396.91, 1760, 2093].forEach((f, i) => bell(f, [[1, 0.32], [2, 0.07], [3, 0.025]], 0.75, i * 0.075)), // rising fairy twinkle
+    () => [659.25, 830.61, 987.77, 1318.5].forEach((f, i) => bell(f, [[1, 0.23], [2, 0.04]], 0.55, i * 0.055)), // harp flourish
+    () => [523.25, 659.25, 783.99].forEach((f) => bell(f, [[1, 0.22], [2, 0.06]], 0.9)), // warm chord
+    () => swoop(1600, 520, 0.26),                                                 // water drop
+    () => { swoop(650, 1050, 0.14); swoop(900, 1450, 0.18, 0.13); },               // bubbly chirp
+  ];
+
+  // Cancel browser actions for every keyboard event that reaches the page.
+  function ignoreKey(e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+
+  const keyboardOptions = { capture: true, passive: false };
+  window.addEventListener('keydown', (e) => {
+    ignoreKey(e);
+    if (e.repeat || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || !/^[a-z]$/i.test(e.key)) return;
+    const k = e.key.toLowerCase();
+    colorSquare();
+    sounds[letters.indexOf(k) % sounds.length]();
+  }, keyboardOptions);
+  ['keypress', 'keyup'].forEach((type) => {
+    window.addEventListener(type, ignoreKey, keyboardOptions);
+  });
+
+  // Click/tap to request fullscreen keyboard capture in supporting browsers.
+  // OS-reserved keys (including Windows) may still bypass the page.
+  // Hold Escape to leave keyboard-locked fullscreen in Chrome/Edge.
+  document.addEventListener('click', async () => {
+    if (!navigator.keyboard?.lock || !document.fullscreenEnabled || document.fullscreenElement) return;
+    try {
+      await document.documentElement.requestFullscreen();
+      await navigator.keyboard.lock();
+      if (!document.fullscreenElement) navigator.keyboard.unlock();
+    } catch {
+      // Keep normal letter play working if fullscreen or keyboard lock is denied.
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) navigator.keyboard?.unlock?.();
+  });
+</script>
+</body>
+</html>
